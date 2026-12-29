@@ -31,7 +31,7 @@ object YtMusic {
             body()
         }.toString(), tries = if (market == null) 5 else 1,
     ).also { r -> if (market == null && visit == null) visit = r.at("responseContext", "visitorData").str }
-    } catch (e: HttpError) { if (e.code in 400..403) throw java.io.IOException("YouTube no longer accepts this version of 1-wave (client $CLIENT_VERSION). Check for an update.") else throw e }
+    } catch (e: HttpError) { if (e.code in listOf(401, 403)) throw java.io.IOException("YouTube no longer accepts this version of 1-wave (client $CLIENT_VERSION). Check for an update.") else throw e }
     private suspend fun browse(id: String, params: String? = null) = ask("browse") { put("browseId", id); params?.let { put("params", it) } }
     private suspend fun more(endpoint: String, token: String) = ask(endpoint, "&ctoken=${Net.enc(token)}&continuation=${Net.enc(token)}") { put("continuation", token) }
 
