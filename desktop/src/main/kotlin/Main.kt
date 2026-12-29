@@ -140,7 +140,7 @@ fun main(args: Array<String>) {
         LaunchedEffect(shown) { if (shown) app.leaving = false else { delay(20_000); forgetPictures(coil3.PlatformContext.INSTANCE) } }
         LaunchedEffect(small) { if (small && shown) st.isMinimized = true }
         // A fault in one picture must never end the music: it is written down, and the window is drawn anew from the start page.
-        val guard = remember { WindowExceptionHandlerFactory { w -> WindowExceptionHandler { e -> fault(desk, e); val now = System.currentTimeMillis(); falls.addLast(now); while (falls.isNotEmpty() && now - falls.first() > 20_000) falls.removeFirst(); if (falls.size > 4) { app.library.save(); kotlin.system.exitProcess(1) }; app.nav.studio = 0; app.light = true; app.nav.fresh(); life++ } } }
+        val guard = remember { WindowExceptionHandlerFactory { w -> WindowExceptionHandler { e -> fault(desk, e); val now = System.currentTimeMillis(); falls.addLast(now); while (falls.isNotEmpty() && now - falls.first() > 20_000) falls.removeFirst(); if (falls.size > 4) { runCatching { app.library.save() }.onFailure { it.printStackTrace() }; kotlin.system.exitProcess(1) }; app.nav.studio = 0; app.light = true; app.nav.fresh(); life++ } } }
         CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides guard) { key(life) {
             val closeWindow: () -> Unit = { quit() }
         val custom = remember { life == 0 && System.getenv("ONEWAVE_NATIVE_FRAME") != "1" && !System.getProperty("os.name").startsWith("Mac") }

@@ -1,3 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Many radio stations and home servers have no https. -->
-<network-security-config><base-config cleartextTrafficPermitted="true"><trust-anchors><certificates src="system" /></trust-anchors></base-config></network-security-config>
+<!-- Cleartext is allowed only for local / home-network hosts, where there is
+     no certificate to use: the app's own loopback servers, and the local
+     suffixes the app itself treats as private (see Net.AppDns). Every other
+     host must use HTTPS. That deliberately includes radio stations and
+     user-configured music servers on arbitrary public hosts: a plain-HTTP
+     station or server will now fail instead of sending its traffic (and, for
+     Subsonic, its password token) in the clear. If one specific HTTP host is
+     truly needed, add a <domain-config> for that host alone below — do not
+     turn the base-config back on. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors><certificates src="system" /></trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">localhost</domain>
+        <domain includeSubdomains="true">127.0.0.1</domain>
+        <domain includeSubdomains="true">local</domain>
+        <domain includeSubdomains="true">lan</domain>
+        <domain includeSubdomains="true">home</domain>
+        <domain includeSubdomains="true">internal</domain>
+        <domain includeSubdomains="true">intranet</domain>
+        <domain includeSubdomains="true">corp</domain>
+        <domain includeSubdomains="true">private</domain>
+        <domain includeSubdomains="true">localdomain</domain>
+    </domain-config>
+</network-security-config>

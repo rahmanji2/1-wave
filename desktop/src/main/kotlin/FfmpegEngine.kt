@@ -36,7 +36,14 @@ class LocalServer(private val cache: SongCache) {
         }
         start()
     }
-    fun address(key: String, s: Stream): Pair<String, SongCache.Entry> { val e = cache.get(key, s.url, s.headers); val id = Integer.toHexString(key.hashCode()) + java.lang.Long.toHexString(System.nanoTime()); if (songs.size > 24) songs.clear(); songs[id] = e; return "http://127.0.0.1:${http.address.port}/$id" to e }
+    fun address(key: String, s: Stream): Pair<String, SongCache.Entry> { val e = cache.get(key, s.url, s.headers); val id = Integer.toHexString(key.hashCode()) + java.lang.Long.toHexString(System.nanoTime())
+        // Evict only idle entries, oldest-used first, and never the most
+        // recently used one (most likely the song now playing: between range
+        // requests its reader count is briefly 0). Clearing the whole map
+        // here used to 404 the song that was playing.
+        if (songs.size > 24) { val victims = songs.entries.sortedBy { it.value.touched }.dropLast(1).filter { !it.value.held }
+            for ((old, _) in victims) { songs.remove(old); if (songs.size <= 24) break } }
+        songs[id] = e; return "http://127.0.0.1:${http.address.port}/$id" to e }
 }
 
 /** Decodes with FFmpeg and mixes on its own: gapless to the sample, and real crossfades. */
