@@ -165,7 +165,7 @@ class ExoEngine(private val c: Context, private val cache: SongCache, private va
     override val format: String? get() { val f = deck.exo.audioFormat ?: return null; val kind = f.sampleMimeType.orEmpty().substringAfter('/').removePrefix("x-").let { when { "mp4a" in it -> "AAC"; it == "mpeg" -> "MP3"; else -> it.uppercase() } }
         val out = if (deck.pure) exact.to?.let { "exact to $it" } ?: "untouched" else if (sound.flat) "flat" else "studio on"; return listOfNotNull(kind, "${f.sampleRate / 1000.0} kHz".replace(".0 ", " "), now?.track?.quality?.let { Regex("\\d+-bit").find(it)?.value }, out).joinToString(" • ") }
 
-    override fun load(p: Playable?, startMs: Long, play: Boolean) {
+    override fun load(p: Playable?, startMs: Long, play: Boolean) { ensureAlive()
         val same = p != null && deck.next?.let { it.track.id == p.track.id && it.stream == p.stream } == true
         other?.exo?.let { it.stop(); it.volume = 0f }; fadeMs = 0; fadeWaitUntil = 0L; after = null; now = p; broke = 0; deck.measure(deck.mine)
         if (p == null) { want = false; deck.exo.stop(); deck.exo.clearMediaItems(); deck.mine = null; unfocus(); listener?.changed(); return }
@@ -175,7 +175,7 @@ class ExoEngine(private val c: Context, private val cache: SongCache, private va
         if (deck.pure != pure || stale) { stale = false; deck.close(); deck = Deck(pure) }
         want = play && focus(); volume(); deck.load(p, startMs, want); tick(); listener?.changed()
     }
-    override fun next(p: Playable?) {
+    override fun next(p: Playable?) { ensureAlive()
         // Its first pieces come in while this one still plays.
         if (p != null && !p.stream.local && !p.stream.hls && !p.track.live) cache.get(key(p.track), p.stream.url, p.stream.headers)
         after = p
@@ -229,20 +229,31 @@ class ExoEngine(private val c: Context, private val cache: SongCache, private va
             } }
         main.postDelayed(beat, if (fadeMs > 0 || fadeWaitUntil > 0L || left < f + 1500) 25 else 300)
     }
-    override fun play() { if (now == null) return; if (!focus()) return; want = true; if (deck.exo.playbackState == androidx.media3.common.Player.STATE_IDLE) deck.exo.prepare(); deck.exo.playWhenReady = true; if (fadeMs > 0) other?.exo?.playWhenReady = true; tick(); listener?.changed() }
-    override fun pause() { want = false; paused = false; hold(); listener?.changed() }
+    override fun play() { ensureAlive(); if (now == null) return; if (!focus()) return; want = true; if (deck.exo.playbackState == androidx.media3.common.Player.STATE_IDLE) deck.exo.prepare(); deck.exo.playWhenReady = true; if (fadeMs > 0) other?.exo?.playWhenReady = true; tick(); listener?.changed() }
+    override fun pause() { ensureAlive(); want = false; paused = false; hold(); listener?.changed() }
     private fun hold() { deck.exo.playWhenReady = false; finishFade() }
-    override fun seek(ms: Long) { deck.exo.seekTo(ms); finishFade(); tick() }
-    private fun volume() { if (fadeMs == 0L) deck.exo.volume = gain * duck }
+    override fun seek(ms: Long) { ensureAlive(); deck.exo.seekTo(ms); finishFade(); tick() }
+    private fun volume() { ensureAlive(); if (fadeMs == 0L) deck.exo.volume = gain * duck }
     override fun volume(v: Float) { gain = v.coerceIn(0f, 1f).let { it * it }; volume() }
-    override fun sound(s: SoundSettings) { val old = sound; sound = s; exact.on = s.exact; if (old.exact != s.exact && deck.pure && s.pure) reopen(); now?.let { deck.studio.level = level(it.track) }; deck.shape(); other?.shape()
+    override fun sound(s: SoundSettings) { ensureAlive(); val old = sound; sound = s; exact.on = s.exact; if (old.exact != s.exact && deck.pure && s.pure) reopen(); now?.let { deck.studio.level = level(it.track) }; deck.shape(); other?.shape()
         val p = now ?: return; if ((s.pure && p.track.lossless) != deck.pure) { val at = positionMs; val on = want; val n = after; load(p, at, on); n?.let { next(it) } } else if (old.crossfade > 0 != s.crossfade > 0) after?.let { next(it) } }
     override fun level(track: Track, lufs: Double?) { if (lufs != null) levels[track.id] = lufs }
     /** The same song at the same place, on an output chosen anew. */
     private fun reopen() { val p = now ?: return; if (!deck.pure) return; val at = positionMs; val on = want; val n = after; stale = true; load(p, at, on); n?.let { next(it) } }
     private val plugged = object : android.media.AudioDeviceCallback() { override fun onAudioDevicesAdded(d: Array<out android.media.AudioDeviceInfo>) { if (sound.exact && deck.pure && exact.to == null && d.any { x -> ExactOutput.usb(am).any { it.id == x.id } }) reopen() } }
     init { if (android.os.Build.VERSION.SDK_INT >= 34) am.registerAudioDeviceCallback(plugged, main) }
-    override fun release() { runCatching { c.unregisterReceiver(unplugged) }; am.unregisterAudioDeviceCallback(plugged); main.removeCallbacks(beat); deck.close(); other?.close(); unfocus() }
+    /** The engine was released (the service went away) but the process — and
+     * the Player holding this engine — lives on: the next use builds fresh
+     * players instead of throwing on released ones. Releasing is therefore
+     * not terminal; it only frees the players and the receivers until then. */
+    private var released = false
+    private fun ensureAlive() {
+        if (!released) return
+        released = false; deck = Deck(false); other = null; now = null; after = null; want = false; fadeMs = 0; fadeWaitUntil = 0L; broke = 0L
+        if (android.os.Build.VERSION.SDK_INT >= 34) am.registerAudioDeviceCallback(plugged, main)
+        androidx.core.content.ContextCompat.registerReceiver(c, unplugged, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+    override fun release() { if (released) return; released = true; runCatching { c.unregisterReceiver(unplugged) }; if (android.os.Build.VERSION.SDK_INT >= 34) am.unregisterAudioDeviceCallback(plugged); main.removeCallbacks(beat); deck.close(); other?.close(); now = null; after = null; want = false; fadeMs = 0; fadeWaitUntil = 0L; unfocus() }
 
     // ---- calls, navigation and other apps
     private var paused = false; private var has = false
