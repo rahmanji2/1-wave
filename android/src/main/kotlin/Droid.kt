@@ -44,6 +44,9 @@ class BbmApplication : Application() {
         // The service comes to life with the first song, and the widget follows along.
         bbm.scope.launch { bbm.player.state.map { it.playing }.distinctUntilChanged().filter { it }.collect { if (curtain.down) launch(Dispatchers.Main) { if (curtain.down) bbm.player.close() } else { runCatching { startService(Intent(this@BbmApplication, PlayService::class.java)) }; link() } } }
         app.bbmplay.ui.pictures(bbm.platform, null); car.start(bbm); runCatching { Lookout.plan(this) }; curtain.start(); if (!BuildConfig.TV) runCatching { LockActivity.watch(this) }; if (!BuildConfig.TV) bbm.scope.launch(Dispatchers.IO) { runCatching { shortcuts() } }
+        // Warm up the yt-dlp/FFmpeg reader now, off the main thread, so the
+        // first local-file decode does not block waiting for YoutubeDL.init.
+        bbm.scope.launch(Dispatchers.IO) { runCatching { droid.prepareReader() } }
         bbm.scope.launch { combine(bbm.player.queue, bbm.player.state) { q, s -> q.current?.id to s.playing }.distinctUntilChanged().collect { runCatching { Widget.draw(this@BbmApplication, bbm) } } }
     }
     override fun onTrimMemory(level: Int) { super.onTrimMemory(level); if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) app.bbmplay.ui.forgetPages(12) else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && level < android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) app.bbmplay.ui.forgetPages(20) }
@@ -226,7 +229,12 @@ class Droid(private val c: Context) : Platform, CarOptions {
     override fun soft(b: coil3.request.ImageRequest.Builder) = b.allowHardware(false)
 
     // ---- own files: what Android lists, and every folder the user adds
-    private val tool: Tool = { a, _ -> runBlocking { ready() }; start(a) }
+    // Decodes run on ExoPlayer's loader thread or Dispatchers.IO — never on
+    // the main thread, where runBlocking below would freeze the app. The
+    // check fails loudly if a future caller ever breaks that rule. YoutubeDL
+    // is warmed up at startup (BbmApplication), so the first decode rarely
+    // has to wait for it at all.
+    private val tool: Tool = { a, _ -> check(android.os.Looper.getMainLooper().thread != Thread.currentThread()) { "Decoding must not run on the main thread" }; runBlocking { ready() }; start(a) }
     /** Files reach FFmpeg through a door inside the phone: most of them have no path that it could open. */
     private fun way(u: String): String = if (!u.startsWith("content:")) Uri.parse(u).let { if (it.scheme == "file") it.path!! else u } else Door.address(Door.Room(names[u] ?: "x") { ParcelFileDescriptor.AutoCloseInputStream(c.contentResolver.openFileDescriptor(Uri.parse(u), "r") ?: throw java.io.IOException("The file has gone")).channel })
     private val names = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -258,6 +266,9 @@ class Droid(private val c: Context) : Platform, CarOptions {
     // ---- yt-dlp and a small FFmpeg of our own (packaging/sound.sh) travel with the app
     private val once = Mutex(); private var ready = false
     private suspend fun ready() = once.withLock { if (!ready) { withContext(Dispatchers.IO) { YoutubeDL.init(c) }; ready = true } }
+    /** Warm up the yt-dlp/FFmpeg reader off the main thread at startup, so
+     * the first decode does not have to wait for it (see BbmApplication). */
+    suspend fun prepareReader() { ready() }
     override suspend fun second(id: String): List<Stream> { ready(); val p = c.getSharedPreferences("reader", 0)
         if (System.currentTimeMillis() - p.getLong("at", 0) > 3 * 86_400_000L) withTimeoutOrNull(40_000) { withContext(Dispatchers.IO) { runCatching { YoutubeDL.updateYoutubeDL(c, YoutubeDL.UpdateChannel.STABLE) }.onSuccess { p.edit().putLong("at", System.currentTimeMillis()).apply() } } }
         val run = java.util.UUID.randomUUID().toString()
